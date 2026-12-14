@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Lost & Found Matching System</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:#1e293b;font:15px/1.5 system-ui,sans-serif}header{background:#142c49;color:white;padding:28px 5%}header h1{font-size:clamp(23px,4vw,32px);margin:0}header p{margin:5px 0 12px;color:#cbd5e1}header a{color:#d5eeff}main{max-width:1100px;margin:auto;padding:24px 18px 48px}.layout{display:grid;grid-template-columns:1fr 1.4fr;gap:20px;align-items:start}section{background:white;border:1px solid #dce3ec;border-radius:12px;padding:20px;margin-bottom:20px}h2{font-size:20px;margin:0 0 14px}h3{font-size:16px;margin:0 0 7px}label{display:block;font-weight:600;font-size:13px;margin:10px 0 4px}input,select,textarea{width:100%;padding:10px;border:1px solid #b7c5d5;border-radius:6px;font:inherit;background:white;color:#1e293b}textarea{resize:vertical}button{border:0;border-radius:6px;padding:9px 13px;cursor:pointer;font:600 14px system-ui;background:#176b78;color:white}button:hover{filter:brightness(.92)}button.secondary{background:#e7eef6;color:#243d55}button.danger{background:#fbe7e7;color:#a32121}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.item{padding:13px 0;border-top:1px solid #e1e8ef;overflow-wrap:anywhere}.item p{margin:4px 0;color:#475569}.muted{color:#64748b}.score{color:#176b78;font-weight:700}.notice{padding:10px 13px;background:#e6f4ef;color:#14523d;border-radius:6px;margin-bottom:16px}.notice.error{background:#fce8e8;color:#9b2222}.notice:empty{display:none}.summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}.summary div{background:white;padding:14px 18px;border:1px solid #dce3ec;border-radius:10px}.summary strong{display:block;font-size:25px}footer{font-size:13px;color:#64748b}@media(max-width:720px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>Smart Lost &amp; Found Matching System</h1><p>Report items. Discover possible matches. Reconnect with your belongings.</p><a href="/docs">API documentation (Swagger UI)</a></header>
+<main>
+<div class="summary"><div><strong id="lost-count">0</strong>Lost items</div><div><strong id="found-count">0</strong>Found items</div></div>
+<div id="notice" class="notice" role="status" aria-live="polite"></div>
+<div class="layout">
+<section>
+<h2 id="form-title">Report an item</h2>
+<form id="item-form">
+<label for="kind">Report type</label><select id="kind"><option value="lost">Lost item</option><option value="found">Found item</option></select>
+<label for="item_name">Item name</label><input id="item_name" name="item_name" required placeholder="Backpack">
+<label for="category">Category</label><input id="category" name="category" required placeholder="Bag">
+<label for="brand">Brand</label><input id="brand" name="brand" required placeholder="Skybags">
+<label for="color">Colour</label><input id="color" name="color" required placeholder="Black">
+<label for="location">Location</label><input id="location" name="location" required placeholder="Library">
+<label for="date">Date</label><input type="date" id="date" name="date" required>
+<label for="description">Description (optional)</label><textarea id="description" name="description" rows="3"></textarea>
+<div class="actions"><button id="save" type="submit">Save report</button><button type="button" id="cancel" class="secondary" hidden>Cancel edit</button></div>
+</form>
+</section>
+<div>
+<section><h2>Lost items</h2><div id="lost-list" class="muted">No lost items yet.</div></section>
+<section><h2>Found items</h2><div id="found-list" class="muted">No found items yet.</div></section>
+<section id="match-panel"><h2>Potential matches</h2><div id="matches" class="muted">Select Find matches on a lost item.</div></section>
+</div>
+</div>
+<footer>Local demonstration only. Reports are stored in memory and reset when the server restarts. A match does not prove ownership.</footer>
+</main>
+<script>
+const form = document.getElementById('item-form');
+const kind = document.getElementById('kind');
+const fields = ['item_name','category','brand','color','location','date','description'];
+let editing = null;
+let selectedLost = null;
+const el = id => document.getElementById(id);
+function notify(message, error=false) {
+    el('notice').textContent = message;
+    el('notice').className = 'notice' + (error ? ' error' : '');
+}
+async function api(path, method='GET', data=null) {
+    const options = {method};
+    if (data !== null) {
+        options.headers = {'Content-Type':'application/json'};
+        options.body = JSON.stringify(data);
+    }
+    const response = await fetch(path, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Please check the item details.');
+    return result;
+}
+function node(tag, text, cls='') {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = cls;
+    return element;
+}
+function button(text, action, cls='secondary') {
+    const b = node('button', text, cls);
+    b.type = 'button';
+    b.addEventListener('click', action);
+    return b;
+}
+function details(item) {
+    const card = node('article', '', 'item');
+    card.append(node('h3', item.item_name + ' · #' + item.id));
+    card.append(node('p', [item.category,item.brand,item.color].join(' · ')));
+    card.append(node('p', item.location + ' · ' + item.date));
+    if (item.description) card.append(node('p', item.description));
+    return card;
+}
+function renderList(type, items) {
+    el(type + '-count').textContent = items.length;
+    const list = el(type + '-list');
+    list.replaceChildren();
+    if (!items.length) list.append(node('p', 'No ' + type + ' items yet.', 'muted'));
+    for (const item of items) {
+        const card = details(item);
+        const actions = node('div', '', 'actions');
+        actions.append(button('Edit', () => editItem(type, item)));
+        actions.append(button('Delete', () => removeItem(type, item.id), 'danger'));
+        if (type === 'lost') actions.append(button('Find matches', () => showMatches(item.id), ''));
+        card.append(actions);
+        list.append(card);
+    }
+}
+async function refresh() {
+    const [lost, found] = await Promise.all([api('/lost-items/'), api('/found-items/')]);
+    renderList('lost', lost);
+    renderList('found', found);
+    if (selectedLost !== null) {
+        if (lost.some(item => item.id === selectedLost)) await showMatches(selectedLost, false);
+        else { selectedLost = null; el('matches').textContent = 'Select Find matches on a lost item.'; }
+    }
+}
+function resetForm() {
+    editing = null;
+    form.reset();
+    kind.disabled = false;
+    el('form-title').textContent = 'Report an item';
+    el('save').textContent = 'Save report';
+    el('cancel').hidden = true;
+}
+function editItem(type, item) {
+    editing = item.id;
+    kind.value = type;
+    kind.disabled = true;
+    fields.forEach(field => el(field).value = item[field]);
+    el('form-title').textContent = 'Edit ' + type + ' item #' + item.id;
+    el('save').textContent = 'Update report';
+    el('cancel').hidden = false;
+    form.scrollIntoView({behavior:'smooth',block:'center'});
+}
+el('cancel').addEventListener('click', resetForm);
+form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(fields.map(field => [field,el(field).value.trim()]));
+    const wasEditing = editing !== null;
+    const url = '/' + kind.value + '-items/' + (wasEditing ? editing : '');
+    el('save').disabled = true;
+    try {
+        await api(url, wasEditing ? 'PUT' : 'POST', data);
+        resetForm();
+        await refresh();
+        notify(wasEditing ? 'Report updated.' : 'Report saved successfully.');
+    } catch (error) { notify(error.message, true); }
+    finally { el('save').disabled = false; }
+});
+async function removeItem(type, id) {
+    if (!confirm('Delete this report?')) return;
+    try {
+        await api('/' + type + '-items/' + id, 'DELETE');
+        if (editing === id && kind.value === type) resetForm();
+        await refresh();
+        notify('Report deleted.');
+    } catch (error) { notify(error.message, true); }
+}
+async function showMatches(id, scroll=true) {
+    try {
+        const results = await api('/matches/' + id);
+        selectedLost = id;
+        const list = el('matches');
+        list.replaceChildren(node('p', 'Results for lost item #' + id, 'muted'));
+        if (!results.length) list.append(node('p', 'No potential matches found.'));
+        for (const match of results) {
+            const card = details(match.found_item);
+            card.append(node('p', match.score + '% — ' + match.status, 'score'));
+            list.append(card);
+        }
+        if (scroll) el('match-panel').scrollIntoView({behavior:'smooth'});
+    } catch (error) { notify(error.message, true); }
+}
+refresh().catch(error => notify(error.message,true));
+</script>
+</body>
+</html>
